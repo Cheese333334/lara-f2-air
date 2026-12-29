@@ -1,5 +1,5 @@
 diff --git a/lara/classes/laramgr.swift b/lara/classes/laramgr.swift
-index 150f80e..4d31332 100644
+index 150f80e..1eba7f2 100644
 --- a/lara/classes/laramgr.swift
 +++ b/lara/classes/laramgr.swift
 @@ -839,6 +839,19 @@ final class laramgr: ObservableObject {
@@ -41,11 +41,50 @@ index 150f80e..4d31332 100644
          DispatchQueue.main.async {
              laramgr.shared.vfsinitlog += "(vfs) " + s + "\n"
              laramgr.shared.logmsg("(vfs) " + s)
+@@ -1297,6 +1315,18 @@ final class laramgr: ObservableObject {
+     
+     #if !DISABLE_REMOTECALL
+     func rcinit(process: String, migbypass: Bool = false, completion: ((Bool) -> Void)? = nil) {
++        // iPhone Air 24A446: RemoteCall thread writes over the ANE-direct
++        // fallback panicked with a kernel MTE tag-check fault. Require the
++        // socket carrier, same as SBX.
++        if String(cString: lara_profile_current_machine()) == "iPhone18,4" &&
++           String(cString: lara_profile_current_build()) == "24A446" &&
++           !mteSafeMode {
++            rcLastError = "RemoteCall refused: socket carrier not active"
++            logmsg("(rc) refused on iPhone18,4/24A446: socket carrier not active (ANE-direct RemoteCall panicked with MTE tag fault)")
++            globallogger.log("(rc) refused on iPhone18,4/24A446: socket carrier not active")
++            completion?(false)
++            return
++        }
+         guard dsready, !rcready, !lifecycleTeardownInFlight, !rcrunning,
+               !sceneTransitioning, !appInBackground else {
+             completion?(false)
 diff --git a/lara/kexploit/libkrw.m b/lara/kexploit/libkrw.m
-index 001170e..e25dbcb 100644
+index 001170e..97800c6 100644
 --- a/lara/kexploit/libkrw.m
 +++ b/lara/kexploit/libkrw.m
-@@ -3595,6 +3595,20 @@ int krw_init(void) {
+@@ -2698,6 +2698,19 @@ static int krw_socket_setup(void) {
+         break;
+     }
+     if (page == MAP_FAILED) {
++        // Diagnostics for iPhone Air 24A446: dump pmap head + PTOV entries so
++        // the root TTE offset / aperture layout can be identified from logs.
++        for (uint64_t off = 0; off < 0x80; off += 8) {
++            uint64_t v = 0;
++            if (kread64(gCtx.pmap + off, &v) == 0)
++                krw_always_log("[libkrw] PMAP_DUMP +0x%llx = 0x%llx",
++                               (unsigned long long)off, (unsigned long long)v);
++        }
++        for (int i = 0; i < gPtovCount && i < 20; i++) {
++            krw_always_log("[libkrw] PTOV_DUMP [%d] pa=0x%llx va=0x%llx pages=0x%x",
++                           i, (unsigned long long)gPtov[i].pa,
++                           (unsigned long long)gPtov[i].va, gPtov[i].pages);
++        }
+         krw_always_log("[libkrw] SOCKET_CARRIER setup failed: no PTOV-mapped locked page (ptov_cnt=%d stride=0x%x table=%u last_pa_rc=%d pa=0x%llx alias=0x%llx alias_ok=%d read_ok=%d obs=0x%llx)",
+                        gPtovCount, gPtovStride, gPtovCnt, lastPaRc,
+                        (unsigned long long)lastPa, (unsigned long long)lastAlias,
+@@ -3595,6 +3608,20 @@ int krw_init(void) {
                             [trArgs containsObject:@"-terminusbulk"] ? 1 : 0;
      gTerminusForceBulk = [trArgs containsObject:@"-terminusbulk"] ? 1 : 0;
      gTerminusSocketOptIn = [trArgs containsObject:@"-terminussocket"] ? 1 : 0;
