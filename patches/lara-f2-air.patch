@@ -1,10 +1,28 @@
 diff --git a/lara/classes/laramgr.swift b/lara/classes/laramgr.swift
-index 150f80e..1eba7f2 100644
+index 150f80e..9424571 100644
 --- a/lara/classes/laramgr.swift
 +++ b/lara/classes/laramgr.swift
-@@ -839,6 +839,19 @@ final class laramgr: ObservableObject {
+@@ -256,6 +256,7 @@ final class laramgr: ObservableObject {
+                     self.hasOffsets = true
+                     self.mteSafeMode = ds_hw_mte_enabled() != 0 && ds_mte_carrier_only() != 0
+                     self.mteDegradedMode = ds_hw_mte_enabled() != 0 && ds_mte_degraded_mode() != 0
++                    globallogger.log("(ds) mteSafeMode=\(self.mteSafeMode) mteDegradedMode=\(self.mteDegradedMode)")
+                     if self.mteSafeMode {
+                         self.logmsg("MTE hardware detected: socket-carrier-only mode (ANE DMA disabled).")
+                     } else if self.mteDegradedMode {
+@@ -796,6 +797,7 @@ final class laramgr: ObservableObject {
+     }
+     
+     func vfsinit(completion: ((Bool) -> Void)? = nil) {
++        globallogger.log("(stage) vfsinit entry dsready=\(dsready)")
+         guard dsready, hasOffsets, !vfsrunning else { return }
+         vfs_setlogcallback(laramgr.vfslogcallback)
+         vfs_setprogresscallback { progress in
+@@ -838,7 +840,21 @@ final class laramgr: ObservableObject {
+     }
  
      func sbxescape(completion: ((Bool) -> Void)? = nil) {
++        globallogger.log("(stage) sbxescape entry dsready=\(dsready) mteSafeMode=\(mteSafeMode)")
          guard dsready, hasOffsets, !sbxrunning else { return }
 +        // iPhone Air 24A446: SBX writes over the ANE-direct fallback panicked
 +        // with a kernel MTE tag-check fault. Only run SBX when the socket
@@ -22,7 +40,7 @@ index 150f80e..1eba7f2 100644
          sbxattempted = true
          sbxfailed = false
          sbxrunning = true
-@@ -875,6 +888,10 @@ final class laramgr: ObservableObject {
+@@ -875,6 +891,10 @@ final class laramgr: ObservableObject {
      private static let sbxlogcallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { msg in
          guard let msg = msg else { return }
          let s = String(cString: msg)
@@ -33,7 +51,7 @@ index 150f80e..1eba7f2 100644
          DispatchQueue.main.async {
              laramgr.shared.logmsg("(sbx) " + s)
          }
-@@ -883,6 +900,7 @@ final class laramgr: ObservableObject {
+@@ -883,6 +903,7 @@ final class laramgr: ObservableObject {
      private static let vfslogcallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { msg in
          guard let msg = msg else { return }
          let s = String(cString: msg)
@@ -41,10 +59,11 @@ index 150f80e..1eba7f2 100644
          DispatchQueue.main.async {
              laramgr.shared.vfsinitlog += "(vfs) " + s + "\n"
              laramgr.shared.logmsg("(vfs) " + s)
-@@ -1297,6 +1315,18 @@ final class laramgr: ObservableObject {
+@@ -1297,6 +1318,19 @@ final class laramgr: ObservableObject {
      
      #if !DISABLE_REMOTECALL
      func rcinit(process: String, migbypass: Bool = false, completion: ((Bool) -> Void)? = nil) {
++        globallogger.log("(stage) rcinit entry process=\(process) dsready=\(dsready) mteSafeMode=\(mteSafeMode)")
 +        // iPhone Air 24A446: RemoteCall thread writes over the ANE-direct
 +        // fallback panicked with a kernel MTE tag-check fault. Require the
 +        // socket carrier, same as SBX.
