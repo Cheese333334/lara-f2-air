@@ -1,0 +1,68 @@
+diff --git a/lara/classes/laramgr.swift b/lara/classes/laramgr.swift
+index 150f80e..4d31332 100644
+--- a/lara/classes/laramgr.swift
++++ b/lara/classes/laramgr.swift
+@@ -839,6 +839,19 @@ final class laramgr: ObservableObject {
+ 
+     func sbxescape(completion: ((Bool) -> Void)? = nil) {
+         guard dsready, hasOffsets, !sbxrunning else { return }
++        // iPhone Air 24A446: SBX writes over the ANE-direct fallback panicked
++        // with a kernel MTE tag-check fault. Only run SBX when the socket
++        // carrier came up (mteSafeMode); never retry the panicking path.
++        if String(cString: lara_profile_current_machine()) == "iPhone18,4" &&
++           String(cString: lara_profile_current_build()) == "24A446" &&
++           !mteSafeMode {
++            sbxattempted = true
++            sbxfailed = true
++            logmsg("(sbx) refused on iPhone18,4/24A446: socket carrier not active (ANE-direct SBX panicked with MTE tag fault)")
++            globallogger.log("(sbx) refused on iPhone18,4/24A446: socket carrier not active")
++            completion?(false)
++            return
++        }
+         sbxattempted = true
+         sbxfailed = false
+         sbxrunning = true
+@@ -875,6 +888,10 @@ final class laramgr: ObservableObject {
+     private static let sbxlogcallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { msg in
+         guard let msg = msg else { return }
+         let s = String(cString: msg)
++        // Persistent log synchronously: a kernel panic during SBX must not
++        // lose the last stage marker in a queued main-queue flush
++        // (iPhone Air 24A446 panic, 2026-12-29).
++        globallogger.log("(sbx) " + s)
+         DispatchQueue.main.async {
+             laramgr.shared.logmsg("(sbx) " + s)
+         }
+@@ -883,6 +900,7 @@ final class laramgr: ObservableObject {
+     private static let vfslogcallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { msg in
+         guard let msg = msg else { return }
+         let s = String(cString: msg)
++        globallogger.log("(vfs) " + s)
+         DispatchQueue.main.async {
+             laramgr.shared.vfsinitlog += "(vfs) " + s + "\n"
+             laramgr.shared.logmsg("(vfs) " + s)
+diff --git a/lara/kexploit/libkrw.m b/lara/kexploit/libkrw.m
+index 001170e..e25dbcb 100644
+--- a/lara/kexploit/libkrw.m
++++ b/lara/kexploit/libkrw.m
+@@ -3595,6 +3595,20 @@ int krw_init(void) {
+                            [trArgs containsObject:@"-terminusbulk"] ? 1 : 0;
+     gTerminusForceBulk = [trArgs containsObject:@"-terminusbulk"] ? 1 : 0;
+     gTerminusSocketOptIn = [trArgs containsObject:@"-terminussocket"] ? 1 : 0;
++    // iPhone Air (iPhone18,4 / 24A446) hardware test 2026-12-29: the default
++    // 42-bit ANE-direct bulk backend ran the exploit, but Initialize System
++    // panicked with a kernel MTE tag-check fault (expected tag 0x6, faulting
++    // pointer tag 0x7). The signed Air profile carries complete socket/PTOV
++    // globals, so default this exact target to the MTE-safe socket carrier
++    // instead of ANE-direct post-exploit writes. Explicit -terminusdirect /
++    // -terminusbulk still wins for diagnostics.
++    if (!gTerminusSocketOptIn && !gTerminusForceDirect && !gTerminusForceBulk &&
++        strcmp(lara_profile_current_machine(), "iPhone18,4") == 0 &&
++        strcmp(lara_profile_current_build(), "24A446") == 0) {
++        gTerminusSocketOptIn = 1;
++        krw_always_log("[libkrw] iPhone18,4/24A446: socket carrier defaulted on "
++                       "(ANE-direct SBX writes panicked with MTE tag fault)");
++    }
+     gTerminusSelfTest = [trArgs containsObject:@"-terminusselftest"] ? 1 : 0;
+     BOOL wideMte = lara_profile_is_wide_va() || krw_hw_mte_enabled();
+     if (wideMte && !gTerminusSocketOptIn) {
