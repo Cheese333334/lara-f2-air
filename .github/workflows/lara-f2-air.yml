@@ -14,11 +14,11 @@ jobs:
         with:
           path: patch-repo
 
-      - name: Checkout pinned lara-f2 v2.0.3-terminus
+      - name: Checkout pinned lara-f2 v2.0.4-terminus
         uses: actions/checkout@v4
         with:
           repository: Ping-2o/lara-f2
-          ref: 0414d0e9538ab8a999f137a82bcba1c1391fe936
+          ref: 57f0b45866ff6185b1c6e89478891823c79f0bcb
           path: upstream
 
       - name: Apply Air patch
