@@ -1,12 +1,12 @@
 # lara-f2-air
 
 iPhone Air (iPhone18,4) adaptation patch for
-[Ping-2o/lara-f2](https://github.com/Ping-2o/lara-f2) `v2.0.3-terminus`
-(commit `0414d0e9538ab8a999f137a82bcba1c1391fe936`).
+[Ping-2o/lara-f2](https://github.com/Ping-2o/lara-f2) `v2.0.4-terminus`
+(commit `57f0b45866ff6185b1c6e89478891823c79f0bcb`).
 
 ## Why
 
-On iPhone Air / iOS 27.0.1 (24A446), lara-f2 v2.0.3-terminus runs the
+On iPhone Air / iOS 27.0.1 (24A446), lara-f2 v2.0.4-terminus runs the
 exploit successfully through the signed remote profile, but the default
 42-bit/MTE policy forces the ANE-direct bulk backend and skips the socket
 carrier. Initialize System then panics with a kernel MTE tag-check fault

@@ -1,12 +1,32 @@
+diff --git a/lara/classes/Logger.swift b/lara/classes/Logger.swift
+index 8a04845..0b41195 100644
+--- a/lara/classes/Logger.swift
++++ b/lara/classes/Logger.swift
+@@ -149,6 +149,15 @@ class Logger: ObservableObject {
+         logBatch([message])
+     }
+ 
++    // Stage markers that must survive a kernel panic: appendtofile only
++    // write()s (page cache), so fsync before returning, like rc_stage().
++    func logSync(_ message: String) {
++        logBatch([message])
++        fileLock.lock()
++        defer { fileLock.unlock() }
++        try? logfilehandle?.synchronize()
++    }
++
+     // Batch UI/log updates: one main-thread hop and one @Published assignment
+     // per batch instead of per line (prevents SwiftUI update storms).
+     func logBatch(_ messages: [String]) {
 diff --git a/lara/classes/laramgr.swift b/lara/classes/laramgr.swift
-index 150f80e..9424571 100644
+index 150f80e..d261637 100644
 --- a/lara/classes/laramgr.swift
 +++ b/lara/classes/laramgr.swift
 @@ -256,6 +256,7 @@ final class laramgr: ObservableObject {
                      self.hasOffsets = true
                      self.mteSafeMode = ds_hw_mte_enabled() != 0 && ds_mte_carrier_only() != 0
                      self.mteDegradedMode = ds_hw_mte_enabled() != 0 && ds_mte_degraded_mode() != 0
-+                    globallogger.log("(ds) mteSafeMode=\(self.mteSafeMode) mteDegradedMode=\(self.mteDegradedMode)")
++                    globallogger.logSync("(ds) mteSafeMode=\(self.mteSafeMode) mteDegradedMode=\(self.mteDegradedMode)")
                      if self.mteSafeMode {
                          self.logmsg("MTE hardware detected: socket-carrier-only mode (ANE DMA disabled).")
                      } else if self.mteDegradedMode {
@@ -14,7 +34,7 @@ index 150f80e..9424571 100644
      }
      
      func vfsinit(completion: ((Bool) -> Void)? = nil) {
-+        globallogger.log("(stage) vfsinit entry dsready=\(dsready)")
++        globallogger.logSync("(stage) vfsinit entry dsready=\(dsready)")
          guard dsready, hasOffsets, !vfsrunning else { return }
          vfs_setlogcallback(laramgr.vfslogcallback)
          vfs_setprogresscallback { progress in
@@ -22,7 +42,7 @@ index 150f80e..9424571 100644
      }
  
      func sbxescape(completion: ((Bool) -> Void)? = nil) {
-+        globallogger.log("(stage) sbxescape entry dsready=\(dsready) mteSafeMode=\(mteSafeMode)")
++        globallogger.logSync("(stage) sbxescape entry dsready=\(dsready) mteSafeMode=\(mteSafeMode)")
          guard dsready, hasOffsets, !sbxrunning else { return }
 +        // iPhone Air 24A446: SBX writes over the ANE-direct fallback panicked
 +        // with a kernel MTE tag-check fault. Only run SBX when the socket
@@ -63,7 +83,7 @@ index 150f80e..9424571 100644
      
      #if !DISABLE_REMOTECALL
      func rcinit(process: String, migbypass: Bool = false, completion: ((Bool) -> Void)? = nil) {
-+        globallogger.log("(stage) rcinit entry process=\(process) dsready=\(dsready) mteSafeMode=\(mteSafeMode)")
++        globallogger.logSync("(stage) rcinit entry process=\(process) dsready=\(dsready) mteSafeMode=\(mteSafeMode)")
 +        // iPhone Air 24A446: RemoteCall thread writes over the ANE-direct
 +        // fallback panicked with a kernel MTE tag-check fault. Require the
 +        // socket carrier, same as SBX.
@@ -188,10 +208,10 @@ index b81c0a1..b361373 100644
          printf("(rc.term) guard injection failed\n");
          [self destroyRemoteCall];
 diff --git a/lara/kexploit/libkrw.m b/lara/kexploit/libkrw.m
-index 001170e..891c7be 100644
+index 2c08878..c0d95bc 100644
 --- a/lara/kexploit/libkrw.m
 +++ b/lara/kexploit/libkrw.m
-@@ -165,6 +165,7 @@ static void krw_sock_auto_unlock(int *held) {
+@@ -167,6 +167,7 @@ static void krw_sock_auto_unlock(int *held) {
      __attribute__((cleanup(krw_sock_auto_unlock))) int _krwSockHeld = 1
  static void krw_always_log(const char *fmt, ...);
  static int krw_socket_setup(void);
@@ -199,13 +219,15 @@ index 001170e..891c7be 100644
  static void krw_socket_close(void);
  static int krw_socket_read_buf(uint64_t addr, void *out, size_t len);
  static int krw_socket_write_buf(uint64_t addr, const void *in, size_t len);
-@@ -2358,21 +2359,32 @@ static uint64_t krw_ptov(uint64_t pa) {
+@@ -2382,21 +2383,34 @@ static uint64_t krw_ptov(uint64_t pa) {
      return 0;
  }
  
 +// Physical-aperture aliases (e.g. 0xfffffdf0... on iPhone Air 24A446) are
 +// valid kernel VAs for page-table walks and carrier pages even though they
-+// are outside the profile's logical kernel ranges.
++// are outside the profile's logical kernel ranges. Still required on
++// v2.0.4-terminus: upstream keeps the raw aperture VA in the PTOV table but
++// krw_user_va_to_pa still rejects it as a walk root.
 +static int krw_is_aperture_va(uint64_t va) {
 +    for (int i = 0; i < gPtovCount; i++) {
 +        uint64_t span = ((uint64_t)gPtov[i].pages) << 14;
@@ -237,7 +259,7 @@ index 001170e..891c7be 100644
      uint64_t pa = (e3 & 0x0000ffffffffc000ULL) | off;
      if (!pa) return -9;
      if (pa_out) *pa_out = pa;
-@@ -2385,13 +2397,18 @@ static int krw_user_va_to_pa(uint64_t va, uint64_t *pa_out) {
+@@ -2409,13 +2423,18 @@ static int krw_user_va_to_pa(uint64_t va, uint64_t *pa_out) {
      uint64_t root_va = 0, root_pa = 0;
      if (kread64(pmap + (gCarrierOffsets.pmap_root_tte ? gCarrierOffsets.pmap_root_tte : 0), &root_va) ||
          kread64(pmap + (gCarrierOffsets.pmap_root_ttep ? gCarrierOffsets.pmap_root_ttep : 8), &root_pa)) return -2;
@@ -258,7 +280,7 @@ index 001170e..891c7be 100644
      if (rn == 0) return -3;
      uint64_t masks[2] = { lara_profile_va_bits() >= 42 ? 0x3fULL : 7ULL,
                            lara_profile_va_bits() >= 42 ? 7ULL : 0x3fULL };
-@@ -2670,7 +2687,7 @@ static int krw_socket_setup(void) {
+@@ -2697,7 +2716,7 @@ static int krw_socket_setup(void) {
          }
          uint64_t alias = krw_ptov(pa);
          lastAlias = alias;
@@ -267,7 +289,7 @@ index 001170e..891c7be 100644
          if (!lastAliasOk) {
              munlock(p, 0x4000); munmap(p, 0x4000); continue;
          }
-@@ -2698,6 +2715,19 @@ static int krw_socket_setup(void) {
+@@ -2725,6 +2744,19 @@ static int krw_socket_setup(void) {
          break;
      }
      if (page == MAP_FAILED) {
@@ -287,24 +309,3 @@ index 001170e..891c7be 100644
          krw_always_log("[libkrw] SOCKET_CARRIER setup failed: no PTOV-mapped locked page (ptov_cnt=%d stride=0x%x table=%u last_pa_rc=%d pa=0x%llx alias=0x%llx alias_ok=%d read_ok=%d obs=0x%llx)",
                         gPtovCount, gPtovStride, gPtovCnt, lastPaRc,
                         (unsigned long long)lastPa, (unsigned long long)lastAlias,
-@@ -3595,6 +3625,20 @@ int krw_init(void) {
-                            [trArgs containsObject:@"-terminusbulk"] ? 1 : 0;
-     gTerminusForceBulk = [trArgs containsObject:@"-terminusbulk"] ? 1 : 0;
-     gTerminusSocketOptIn = [trArgs containsObject:@"-terminussocket"] ? 1 : 0;
-+    // iPhone Air (iPhone18,4 / 24A446) hardware test 2026-12-29: the default
-+    // 42-bit ANE-direct bulk backend ran the exploit, but Initialize System
-+    // panicked with a kernel MTE tag-check fault (expected tag 0x6, faulting
-+    // pointer tag 0x7). The signed Air profile carries complete socket/PTOV
-+    // globals, so default this exact target to the MTE-safe socket carrier
-+    // instead of ANE-direct post-exploit writes. Explicit -terminusdirect /
-+    // -terminusbulk still wins for diagnostics.
-+    if (!gTerminusSocketOptIn && !gTerminusForceDirect && !gTerminusForceBulk &&
-+        strcmp(lara_profile_current_machine(), "iPhone18,4") == 0 &&
-+        strcmp(lara_profile_current_build(), "24A446") == 0) {
-+        gTerminusSocketOptIn = 1;
-+        krw_always_log("[libkrw] iPhone18,4/24A446: socket carrier defaulted on "
-+                       "(ANE-direct SBX writes panicked with MTE tag fault)");
-+    }
-     gTerminusSelfTest = [trArgs containsObject:@"-terminusselftest"] ? 1 : 0;
-     BOOL wideMte = lara_profile_is_wide_va() || krw_hw_mte_enabled();
-     if (wideMte && !gTerminusSocketOptIn) {
